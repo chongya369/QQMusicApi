@@ -34,6 +34,7 @@ echo "[3/4] PyInstaller 打包 ..."
     --hidden-import uvicorn.protocols.http.auto \
     --hidden-import uvicorn.protocols.websockets.auto \
     --hidden-import uvicorn.lifespan.on \
+    --collect-submodules web.src.modules \
     web/run.py
 
 # 4. 附带默认配置(已存在则跳过)

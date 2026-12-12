@@ -37,6 +37,7 @@ jobs:
           --hidden-import uvicorn.protocols.http.auto
           --hidden-import uvicorn.protocols.websockets.auto
           --hidden-import uvicorn.lifespan.on
+          --collect-submodules web.src.modules
           web/run.py
 
       - name: Package artifacts
@@ -88,6 +89,7 @@ jobs:
           --hidden-import uvicorn.protocols.http.auto
           --hidden-import uvicorn.protocols.websockets.auto
           --hidden-import uvicorn.lifespan.on
+          --collect-submodules web.src.modules
           web/run.py
 
       - name: Package artifacts
