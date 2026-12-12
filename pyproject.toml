@@ -39,7 +39,7 @@ dependencies = [
   "orjson>=3.10.15",
   "paho-mqtt>=2.1.0",
   "pydantic>=2.13.3",
-  "typing-extensions>=4.12.2",
+  "typing-extensions>=4.16.0",
 ]
 dynamic = ["version"]
 
@@ -86,7 +86,6 @@ web = [
   "fastapi>=0.136.1",
   "griffe>=2.0.2",
   "pydantic-settings[toml]>=2.14.0",
-  "loguru>=0.7.3",
   "uvicorn>=0.46.0",
 ]
 

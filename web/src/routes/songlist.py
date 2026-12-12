@@ -1,9 +1,9 @@
 """歌单 Web 路由契约."""
 
-from qqmusic_api.models.songlist import CreateDeleteSonglistResp, GetSonglistDetailResponse
+from qqmusic_api.modules.songlist import SonglistApi
 
 from ..routing.route_types import AuthPolicy, HttpMethod, WebRoute
-from ._helpers import SONGLIST_DETAIL_OPTIONS, SONGLIST_ID, Q, R
+from ._helpers import Q, R
 
 ROUTES: tuple[WebRoute, ...] = (
     R(
@@ -21,12 +21,9 @@ ROUTES: tuple[WebRoute, ...] = (
         auth=AuthPolicy.COOKIE_OR_DEFAULT,
     ),
     R(
-        "songlist",
-        "create",
+        SonglistApi.create,
         "/songlist/create",
-        CreateDeleteSonglistResp,
         methods=(HttpMethod.POST,),
-        params=(Q("dirname", str, description="歌单名称."),),
         auth=AuthPolicy.COOKIE_OR_DEFAULT,
     ),
     R(
@@ -44,19 +41,27 @@ ROUTES: tuple[WebRoute, ...] = (
         auth=AuthPolicy.COOKIE_OR_DEFAULT,
     ),
     R(
-        "songlist",
-        "delete",
+        SonglistApi.delete,
         "/songlist/delete",
-        CreateDeleteSonglistResp,
         methods=(HttpMethod.DELETE,),
-        params=(Q("dirid", int, description="歌单目录 ID."),),
         auth=AuthPolicy.COOKIE_OR_DEFAULT,
     ),
     R(
         "songlist",
-        "get_detail",
+        "reorder_songs",
+        "/songlist/reorder_songs",
+        bool,
+        methods=(HttpMethod.POST,),
+        params=(
+            Q("dirid", int, description="歌单目录 ID."),
+            Q("song_id", list[int], description="按新顺序排列的歌单全部歌曲 ID 列表."),
+            Q("song_type", list[int], description="与 song_id 一一对应的歌曲类型列表."),
+            Q("tid", int, 0, "歌单 TID."),
+        ),
+        auth=AuthPolicy.COOKIE_OR_DEFAULT,
+    ),
+    R(
+        SonglistApi.get_detail,
         "/songlist/{songlist_id}/detail",
-        GetSonglistDetailResponse,
-        params=(*SONGLIST_ID, *SONGLIST_DETAIL_OPTIONS),
     ),
 )

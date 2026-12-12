@@ -1,53 +1,17 @@
-"""Web 认证辅助函数."""
+"""Web 认证辅助函数: 凭证解析与来源标注."""
 
-import asyncio
 import logging
-import weakref
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 
 from anyio.to_thread import run_sync
 from fastapi import HTTPException, Request
 
-from qqmusic_api import Client, Credential
+from qqmusic_api import Credential, Platform
+from qqmusic_api.core.engine import RequestEngine
 
-from .credential_store import CredentialStore, credential_has_login, credential_needs_refresh
-from .deps import get_credential_config, get_credential_store
+from .credential_pool import CallerCredential, ResolvedCredential
+from .deps import get_credential_config, get_credential_pool
 
 logger = logging.getLogger(__name__)
-
-
-class KeyedLock:
-    """带有自动回收功能的每个 Key 独立的 asyncio 锁."""
-
-    def __init__(self) -> None:
-        """初始化锁的存储与保护器."""
-        self._locks: dict[int, asyncio.Lock] = {}
-        self._guard = asyncio.Lock()
-        self._finalizers: dict[int, object] = {}
-
-    @asynccontextmanager
-    async def __call__(self, key: int) -> AsyncIterator[asyncio.Lock]:
-        """获取指定 key 的独立锁, 支持上下文管理."""
-        async with self._guard:
-            if key not in self._locks:
-                lock = asyncio.Lock()
-                self._locks[key] = lock
-
-                def cleanup(_: weakref.ReferenceType, k: int = key) -> None:
-                    self._locks.pop(k, None)
-                    self._finalizers.pop(k, None)
-
-                ref = weakref.ref(lock, cleanup)
-                self._finalizers[key] = ref
-        lock = self._locks[key]
-        async with lock:
-            yield lock
-
-
-_credential_refresh_locks = KeyedLock()
-
-_STARTUP_CONCURRENCY = 5
 
 
 def _parse_cookie_int(value: str) -> int:
@@ -57,108 +21,43 @@ def _parse_cookie_int(value: str) -> int:
         raise HTTPException(status_code=422, detail="Cookie musicid/expired_at 必须是整数") from exc
 
 
-def resolve_configured_default_credential(
-    cookie_credential: Credential,
-    default_credential: Credential | None,
-) -> Credential:
-    """按 Cookie 优先级解析请求可用 Credential."""
-    if credential_has_login(cookie_credential):
-        return cookie_credential
-    if default_credential is not None and credential_has_login(default_credential):
-        return default_credential
-    return cookie_credential
-
-
-async def _credential_is_expired(candidate: Credential, client: Client) -> bool:
-    """判断凭证是否过期, 本地信息不足时通过 API 验证."""
-    if credential_needs_refresh(candidate):
-        logger.debug("凭证 %s 需要刷新 (本地校验)", candidate.musicid)
-        return True
-    if candidate.musickey_create_time > 0 and candidate.key_expires_in <= 0:
-        try:
-            is_expired = await client.login.check_expired(candidate)
-            logger.debug("凭证 %s API 过期检查结果: %s", candidate.musicid, is_expired)
-            return is_expired
-        except Exception as exc:
-            logger.warning("凭证 %s API 过期检查异常: %s", candidate.musicid, exc, exc_info=True)
-            return True
-    return False
-
-
-async def refresh_and_store(client: Client, store: CredentialStore, credential: Credential) -> Credential:
-    """尝试通过 API 刷新凭证, 成功则保存到状态库, 失败则标记无效并抛出异常."""
-    try:
-        refreshed = await client.login.refresh_credential(credential)
-        await run_sync(store.update, refreshed)
-        return refreshed
-    except Exception:
-        logger.exception("凭证 %s 刷新或保存失败", credential.musicid)
-        await run_sync(store.mark_invalid, credential.musicid)
-        raise
-
-
-async def _refresh_configured_credential(
-    *,
-    store: CredentialStore,
-    client: Client,
-    candidate: Credential,
-) -> Credential | None:
-    """刷新过期默认 Credential 并避免同账号并发刷新."""
-    async with _credential_refresh_locks(candidate.musicid):
-        latest = await run_sync(store.get, candidate.musicid)
-        current = latest or candidate
-        if not credential_needs_refresh(current):
-            logger.debug("凭证 %s 无需刷新", current.musicid)
-            return current
-        logger.info("开始刷新凭证 %s", current.musicid)
-        try:
-            refreshed = await refresh_and_store(client, store, current)
-            logger.info("凭证 %s 刷新成功", current.musicid)
-            return refreshed
-        except Exception:
-            return None
-
-
 async def configured_credential_for_api(
     request: Request,
-    client: Client,
+    engine: RequestEngine,
     api_key: str,
     cookie_credential: Credential,
-) -> Credential:
-    """解析指定 API 的 Cookie 或全局默认 Credential."""
-    if credential_has_login(cookie_credential):
-        logger.debug("API %s 使用 Cookie 凭证 (musicid: %s)", api_key, cookie_credential.musicid)
-        return cookie_credential
+    platform: Platform = Platform.ANDROID,
+) -> ResolvedCredential:
+    """解析指定 API 的凭证, 并标明其来源.
 
+    Returns:
+        调用方 Cookie 来源的凭证, 或共享凭证池来源的凭证; 只有后者允许写回共享池.
+    """
+    if cookie_credential.is_valid():
+        logger.debug("API %s 使用 Cookie 凭证 (musicid: %s)", api_key, cookie_credential.musicid)
+        return CallerCredential(credential=cookie_credential)
     credential_config = get_credential_config(request)
     if credential_config is None or not credential_config.api_enabled(api_key):
         logger.debug("API %s 未启用全局默认凭证或配置不存在", api_key)
-        return cookie_credential
+        return CallerCredential(credential=cookie_credential)
 
-    store = get_credential_store(request)
-    if not isinstance(store, CredentialStore):
-        logger.debug("API %s 凭证存储不可用", api_key)
-        return cookie_credential
+    pool = get_credential_pool(request)
+    if pool is None:
+        logger.debug("API %s 共享凭证池不可用", api_key)
+        return CallerCredential(credential=cookie_credential)
 
-    logger.debug("API %s 尝试使用全局默认凭证", api_key)
-    for candidate in await run_sync(store.random_credentials):
-        logger.debug("API %s 检查凭证 %s", api_key, candidate.musicid)
-        if await _credential_is_expired(candidate, client):
-            logger.debug("API %s 凭证 %s 已过期, 准备刷新", api_key, candidate.musicid)
-            refreshed = await _refresh_configured_credential(
-                store=store,
-                client=client,
-                candidate=candidate,
-            )
-            if refreshed is None:
-                logger.debug("API %s 凭证 %s 刷新失败, 尝试下一个", api_key, candidate.musicid)
-                continue
-            candidate = refreshed
-        logger.info("API %s 使用全局默认凭证 (musicid: %s)", api_key, candidate.musicid)
-        return resolve_configured_default_credential(cookie_credential, candidate)
+    logger.debug("API %s 尝试使用共享凭证池", api_key)
+    for pooled in await run_sync(pool.acquire):
+        logger.debug("API %s 检查池凭证 %s", api_key, pooled.musicid)
+        usable = await pool.ensure_usable(pooled, engine, platform=platform)
+        if usable is None:
+            logger.debug("API %s 池凭证 %s 不可用, 尝试下一个", api_key, pooled.musicid)
+            continue
+        logger.info("API %s 使用共享池凭证 (musicid: %s)", api_key, usable.musicid)
+        return usable
 
-    logger.warning("API %s 没有可用的全局默认凭证, 使用 Cookie 凭证", api_key)
-    return cookie_credential
+    logger.warning("API %s 没有可用的共享池凭证, 使用 Cookie 凭证", api_key)
+    return CallerCredential(credential=cookie_credential)
 
 
 def credential_from_cookies(request: Request) -> Credential:
@@ -191,43 +90,3 @@ def credential_from_cookies(request: Request) -> Credential:
         raise HTTPException(status_code=422, detail="Cookie musicid 与 musickey 必须同时提供")
 
     return Credential()
-
-
-async def startup_credential_health_check(client: Client, store: CredentialStore) -> None:
-    """启动时清洗凭证状态: 检查过期, 尝试刷新, 标记无效."""
-    semaphore = asyncio.Semaphore(_STARTUP_CONCURRENCY)
-
-    async def _check_one(musicid: int) -> None:
-        async with semaphore:
-            credential = await run_sync(store.get, musicid)
-            if credential is None or not credential_has_login(credential):
-                logger.warning("启动检查: 凭证 %s 不可用, 标记为无效", musicid)
-                await run_sync(store.mark_invalid, musicid)
-                return
-            if credential_needs_refresh(credential):
-                logger.info("启动检查: 凭证 %s 需要刷新", musicid)
-                try:
-                    await refresh_and_store(client, store, credential)
-                    logger.info("启动检查: 凭证 %s 刷新成功", musicid)
-                except Exception as exc:
-                    logger.warning("启动检查: 凭证 %s 刷新未通过: %s", musicid, exc)
-            elif credential.musickey_create_time > 0 and credential.key_expires_in <= 0:
-                logger.debug("启动检查: 凭证 %s 进行过期检查", musicid)
-                try:
-                    expired = await client.login.check_expired(credential)
-                    if expired:
-                        logger.info("启动检查: 凭证 %s 已过期, 开始刷新", musicid)
-                        await refresh_and_store(client, store, credential)
-                        logger.info("启动检查: 凭证 %s 刷新成功", musicid)
-                    else:
-                        logger.debug("启动检查: 凭证 %s 有效", musicid)
-                except Exception:
-                    logger.exception("启动检查: 凭证 %s 检查失败", musicid)
-                    await run_sync(store.mark_invalid, musicid)
-            else:
-                logger.debug("启动检查: 凭证 %s 有效", musicid)
-
-    musicids = await run_sync(store.get_all_musicids)
-    logger.info("启动凭证健康检查, 总计 %d 个凭证", len(musicids))
-    await asyncio.gather(*[_check_one(mid) for mid in musicids])
-    logger.info("凭证健康检查完成")

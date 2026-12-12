@@ -1,25 +1,30 @@
 """歌手相关 API."""
 
 from enum import Enum, IntEnum
-from typing import cast
+from typing import Any, Literal, TypedDict, cast, overload
 
-from ..core import Platform
+from ..core import PaginatedCgiRequest, Platform
+from ..core.endpoint import CgiRequestData, cgi_endpoint
 from ..core.pagination import (
     MultiFieldContinuationStrategy,
     OffsetStrategy,
     PageStrategy,
 )
+from ..models.base import Song
 from ..models.singer import (
+    AlbumBrief,
     HomepageHeaderResponse,
     HomepageTabDetailResponse,
     SimilarSingerResponse,
     SingerAlbumListResponse,
+    SingerBrief,
     SingerDetailResponse,
     SingerIndexPageResponse,
     SingerMvListResponse,
-    SingerNameSpecialDisplayResponse,
+    SingerMvTagResponse,
     SingerSongListResponse,
     SingerTypeListResponse,
+    VideoBrief,
 )
 from ._base import ApiModule
 
@@ -87,6 +92,30 @@ class TabType(Enum):
         self.tab_name = tab_name
 
 
+class OrderType(IntEnum):
+    """歌手主页条目排序类型.
+
+    + LATEST: 最新 / 按时间排序 (0)
+    + HOT: 最热 / 按热度排序 (1)
+    """
+
+    LATEST = 0
+    HOT = 1
+
+
+class AlbumFilterType(IntEnum):
+    """专辑分类筛选类型.
+
+    + STUDIO: 录音室专辑 (0)
+    + LIVE: 现场专辑 (1)
+    + EP: EP (11)
+    """
+
+    STUDIO = 0
+    LIVE = 1
+    EP = 11
+
+
 class IndexType(IntEnum):
     """首字母索引枚举."""
 
@@ -120,15 +149,45 @@ class IndexType(IntEnum):
     HASH = 27
 
 
+class AlbumExtension(TypedDict):
+    """专辑 Tab 扩展参数.
+
+    Attributes:
+        IsNeedFilterType: 是否下发分类筛选列表.
+        FilterType: 分类筛选值.
+    """
+
+    IsNeedFilterType: int
+    FilterType: int
+
+
+class VideoExtension(TypedDict):
+    """视频 Tab 扩展参数.
+
+    Attributes:
+        TagID: 视频标签筛选值.
+        IsNeedTagList: 是否下发标签列表.
+    """
+
+    TagID: int
+    IsNeedTagList: int
+
+
 class SingerApi(ApiModule):
     """歌手相关 API."""
 
+    @cgi_endpoint(
+        key="singer.get_singer_list",
+        module="music.musichallSinger.SingerList",
+        method="GetSingerList",
+        response_model=SingerTypeListResponse,
+    )
     def get_singer_list(
         self,
         area: int | AreaType = AreaType.ALL,
         sex: int | SexType = SexType.ALL,
         genre: int | GenreType = GenreType.ALL,
-    ):
+    ) -> CgiRequestData:
         """获取歌手列表原始数据.
 
         Args:
@@ -136,18 +195,22 @@ class SingerApi(ApiModule):
             sex: 性别类型.
             genre: 风格类型.
         """
-        return self._build_cgi(
-            module="music.musichallSinger.SingerList",
-            method="GetSingerList",
+        return CgiRequestData(
             param={
                 "hastag": 0,
                 "area": int(AreaType(area)),
                 "sex": int(SexType(sex)),
                 "genre": int(GenreType(genre)),
             },
-            response_model=SingerTypeListResponse,
         )
 
+    @cgi_endpoint(
+        key="singer.get_singer_list_index",
+        module="music.musichallSinger.SingerList",
+        method="GetSingerListIndex",
+        response_model=SingerIndexPageResponse,
+        item_type=SingerBrief,
+    )
     def get_singer_list_index(
         self,
         area: int | AreaType = AreaType.ALL,
@@ -156,7 +219,7 @@ class SingerApi(ApiModule):
         index: int | IndexType = IndexType.ALL,
         page: int = 1,
         num: int = 80,
-    ):
+    ) -> CgiRequestData:
         """获取按索引分页的歌手列表原始数据.
 
         Args:
@@ -167,9 +230,7 @@ class SingerApi(ApiModule):
             page: 页码.
             num: 每页返回数量.
         """
-        return self._build_cgi(
-            module="music.musichallSinger.SingerList",
-            method="GetSingerListIndex",
+        return CgiRequestData(
             param={
                 "area": int(AreaType(area)),
                 "sex": int(SexType(sex)),
@@ -178,7 +239,6 @@ class SingerApi(ApiModule):
                 "sin": (page - 1) * num,
                 "cur_page": page,
             },
-            response_model=SingerIndexPageResponse,
             pager_strategy=MultiFieldContinuationStrategy[SingerIndexPageResponse](
                 lambda params, response: (
                     None
@@ -191,9 +251,17 @@ class SingerApi(ApiModule):
                 ),
                 context_name="singer_list_index",
             ),
-        ).with_extractor(lambda r: r.singerlist)
+            items_extractor=lambda r: r.singerlist,
+        )
 
-    def get_info(self, mid: str):
+    @cgi_endpoint(
+        key="singer.get_info",
+        module="music.UnifiedHomepage.UnifiedHomepageSrv",
+        method="GetHomepageHeader",
+        platform=Platform.ANDROID,
+        response_model=HomepageHeaderResponse,
+    )
+    def get_info(self, mid: str) -> CgiRequestData:
         """获取歌手主页基本信息.
 
         固定使用 Android 平台.
@@ -201,39 +269,58 @@ class SingerApi(ApiModule):
         Args:
             mid: 歌手 MID.
         """
-        return self._build_cgi(
-            module="music.UnifiedHomepage.UnifiedHomepageSrv",
-            method="GetHomepageHeader",
+        return CgiRequestData(
             param={"SingerMid": mid},
-            response_model=HomepageHeaderResponse,
-            platform=Platform.ANDROID,
         )
 
-    def get_name_special_display(self, mid: str):
-        """获取歌手名称透明 PNG 展示信息.
+    @overload
+    def get_tab_detail(
+        self,
+        mid: str,
+        tab_type: Literal[TabType.VIDEO],
+        page: int = 1,
+        num: int = 10,
+        order: OrderType | int = OrderType.LATEST,
+        extension: VideoExtension | None = None,
+    ) -> PaginatedCgiRequest[HomepageTabDetailResponse]: ...
 
-        返回歌手名称、展示类型、图片地址和重叠比例.
-        无名称图片时, 返回 display_type=0 和空 pic_file.
+    @overload
+    def get_tab_detail(
+        self,
+        mid: str,
+        tab_type: Literal[TabType.ALBUM],
+        page: int = 1,
+        num: int = 10,
+        order: OrderType | int = OrderType.LATEST,
+        extension: AlbumExtension | None = None,
+    ) -> PaginatedCgiRequest[HomepageTabDetailResponse]: ...
 
-        Args:
-            mid: 歌手 MID.
-        """
-        return self._build_cgi(
-            module="music.UnifiedHomepage.UnifiedHomepageSrv",
-            method="GetHomepageHeader",
-            param={"SingerMid": mid},
-            response_model=SingerNameSpecialDisplayResponse,
-            platform=Platform.ANDROID,
-            comm={"cv": 20_080_000, "v": 20_080_000},
-        )
-
+    @overload
     def get_tab_detail(
         self,
         mid: str,
         tab_type: TabType,
         page: int = 1,
         num: int = 10,
-    ):
+        order: OrderType | int = OrderType.LATEST,
+    ) -> PaginatedCgiRequest[HomepageTabDetailResponse]: ...
+
+    @cgi_endpoint(
+        key="singer.get_tab_detail",
+        module="music.UnifiedHomepage.UnifiedHomepageSrv",
+        method="GetHomepageTabDetail",
+        response_model=HomepageTabDetailResponse,
+        pager=True,
+    )
+    def get_tab_detail(
+        self,
+        mid: str,
+        tab_type: TabType,
+        page: int = 1,
+        num: int = 10,
+        order: OrderType | int = OrderType.LATEST,
+        extension: VideoExtension | AlbumExtension | None = None,
+    ) -> CgiRequestData:
         """获取歌手主页特定 Tab 的详情原始数据.
 
         Args:
@@ -241,19 +328,21 @@ class SingerApi(ApiModule):
             tab_type: Tab 类型.
             page: 页码.
             num: 返回数量.
+            order: 排序方式 (最新 / 最热).
+            extension: Tab 请求扩展参数.
         """
-        return self._build_cgi(
-            module="music.UnifiedHomepage.UnifiedHomepageSrv",
-            method="GetHomepageTabDetail",
-            param={
-                "SingerMid": mid,
-                "IsQueryTabDetail": 1,
-                "TabID": tab_type.tab_id,
-                "PageNum": page - 1,
-                "PageSize": num,
-                "Order": 0,
-            },
-            response_model=HomepageTabDetailResponse,
+        param: dict[str, Any] = {
+            "SingerMid": mid,
+            "IsQueryTabDetail": 1,
+            "TabID": tab_type.tab_id,
+            "PageNum": page - 1,
+            "PageSize": num,
+            "Order": int(order),
+        }
+        if extension:
+            param[tab_type.value[1].replace("Tab", "") + "Extension"] = extension
+        return CgiRequestData(
+            param=param,
             pager_strategy=PageStrategy[HomepageTabDetailResponse](
                 page_key="PageNum",
                 page_size=num,
@@ -262,6 +351,12 @@ class SingerApi(ApiModule):
             ),
         )
 
+    @cgi_endpoint(
+        key="singer.get_desc",
+        module="music.musichallSinger.SingerInfoInter",
+        method="GetSingerDetail",
+        response_model=SingerDetailResponse,
+    )
     def get_desc(
         self,
         mids: list[str],
@@ -271,7 +366,7 @@ class SingerApi(ApiModule):
         group_singer: bool = True,
         pic: bool = True,
         photos: bool = True,
-    ):
+    ) -> CgiRequestData:
         """获取歌手列表的描述信息.
 
         Args:
@@ -282,9 +377,7 @@ class SingerApi(ApiModule):
             pic: 是否返回头像/立绘图片 URL.
             photos: 是否返回相册大图列表.
         """
-        return self._build_cgi(
-            module="music.musichallSinger.SingerInfoInter",
-            method="GetSingerDetail",
+        return CgiRequestData(
             param={
                 "singer_mids": mids,
                 "group_singer": group_singer,
@@ -293,82 +386,144 @@ class SingerApi(ApiModule):
                 "pic": pic,
                 "photos": photos,
             },
-            response_model=SingerDetailResponse,
         )
 
-    def get_similar(self, mid: str, number: int = 10):
+    @cgi_endpoint(
+        key="singer.get_similar",
+        module="music.SimilarSingerSvr",
+        method="GetSimilarSingerList",
+        response_model=SimilarSingerResponse,
+    )
+    def get_similar(self, mid: str, number: int = 10) -> CgiRequestData:
         """获取相似歌手列表.
 
         Args:
             mid: 歌手 MID.
             number: 返回相似歌手的数量.
         """
-        return self._build_cgi(
-            module="music.SimilarSingerSvr",
-            method="GetSimilarSingerList",
+        return CgiRequestData(
             param={"singerMid": mid, "number": number},
-            response_model=SimilarSingerResponse,
         )
 
-    def get_songs_list(self, mid: str, num: int = 10, page: int = 1):
+    @cgi_endpoint(
+        key="singer.get_songs_list",
+        module="musichall.song_list_server",
+        method="GetSingerSongList",
+        response_model=SingerSongListResponse,
+        item_type=Song,
+    )
+    def get_songs_list(
+        self,
+        mid: str,
+        num: int = 10,
+        page: int = 1,
+        order: OrderType | int = OrderType.HOT,
+    ) -> CgiRequestData:
         """获取歌手的歌曲列表.
 
         Args:
             mid: 歌手 MID.
             num: 返回歌曲数量.
             page: 分页页码.
+            order: 排序方式.
         """
-        return self._build_cgi(
-            module="musichall.song_list_server",
-            method="GetSingerSongList",
-            param={"singerMid": mid, "order": 1, "number": num, "begin": (page - 1) * num},
-            response_model=SingerSongListResponse,
+        return CgiRequestData(
+            param={"singerMid": mid, "order": int(order), "number": num, "begin": (page - 1) * num},
             pager_strategy=OffsetStrategy[SingerSongListResponse](
                 offset_key="begin",
                 page_size_key="number",
                 total_extractor=lambda r: r.total_num,
                 count_extractor=lambda r: len(r.song_list),
             ),
-        ).with_extractor(lambda response: response.song_list)
+            items_extractor=lambda response: response.song_list,
+        )
 
-    def get_album_list(self, mid: str, num: int = 10, page: int = 1):
+    @cgi_endpoint(
+        key="singer.get_album_list",
+        module="music.musichallAlbum.AlbumListServer",
+        method="GetAlbumList",
+        response_model=SingerAlbumListResponse,
+        item_type=AlbumBrief,
+    )
+    def get_album_list(
+        self,
+        mid: str,
+        num: int = 10,
+        page: int = 1,
+        order: OrderType | int = OrderType.HOT,
+        filter_type: AlbumFilterType | int | None = None,
+    ) -> CgiRequestData:
         """获取歌手的专辑列表.
 
         Args:
             mid: 歌手 MID.
             num: 返回专辑数量.
             page: 分页页码.
+            order: 排序方式.
+            filter_type: 专辑分类筛选 (types, 值域见 AlbumFilterType).
         """
-        return self._build_cgi(
-            module="music.musichallAlbum.AlbumListServer",
-            method="GetAlbumList",
-            param={"singerMid": mid, "order": 1, "number": num, "begin": (page - 1) * num},
-            response_model=SingerAlbumListResponse,
+        param: dict[str, Any] = {"singerMid": mid, "order": int(order), "number": num, "begin": (page - 1) * num}
+        if filter_type is not None:
+            param["types"] = [int(filter_type)]
+        return CgiRequestData(
+            param=param,
             pager_strategy=OffsetStrategy[SingerAlbumListResponse](
                 offset_key="begin",
                 page_size_key="number",
                 total_extractor=lambda r: r.total,
                 count_extractor=lambda r: len(r.album_list),
             ),
-        ).with_extractor(lambda r: r.album_list)
+            items_extractor=lambda r: r.album_list,
+        )
 
-    def get_mv_list(self, mid: str, num: int = 10, page: int = 1):
+    @cgi_endpoint(
+        key="singer.get_mv_tag",
+        module="MvService.MvInfoProServer",
+        method="GetSingerMvTag",
+        response_model=SingerMvTagResponse,
+    )
+    def get_mv_tag(self, mid: str) -> CgiRequestData:
+        """获取歌手 MV 分类标签列表.
+
+        Args:
+            mid: 歌手 MID.
+        """
+        return CgiRequestData(param={"singermid": mid})
+
+    @cgi_endpoint(
+        key="singer.get_mv_list",
+        module="MvService.MvInfoProServer",
+        method="GetSingerMvList",
+        response_model=SingerMvListResponse,
+        item_type=VideoBrief,
+    )
+    def get_mv_list(
+        self,
+        mid: str,
+        num: int = 10,
+        page: int = 1,
+        order: OrderType | int = OrderType.HOT,
+        tag_id: int | None = None,
+    ) -> CgiRequestData:
         """获取歌手 MV 列表数据.
 
         Args:
             mid: 歌手 MID.
             num: 返回数量.
             page: 分页页码.
+            order: 排序方式.
+            tag_id: MV 分类筛选.
         """
-        return self._build_cgi(
-            module="MvService.MvInfoProServer",
-            method="GetSingerMvList",
-            param={"singermid": mid, "order": 1, "count": num, "start": (page - 1) * num},
-            response_model=SingerMvListResponse,
+        param: dict[str, Any] = {"singermid": mid, "order": int(order), "count": num, "start": (page - 1) * num}
+        if tag_id is not None:
+            param["tagid"] = tag_id
+        return CgiRequestData(
+            param=param,
             pager_strategy=OffsetStrategy[SingerMvListResponse](
                 offset_key="start",
                 page_size_key="count",
                 total_extractor=lambda r: r.total,
                 count_extractor=lambda r: len(r.mv_list),
             ),
-        ).with_extractor(lambda r: r.mv_list)
+            items_extractor=lambda r: r.mv_list,
+        )

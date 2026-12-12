@@ -38,6 +38,7 @@ class CommonParams(BaseModel):
     # [App] Android 核心指纹
     qimei: str | None = Field(default=None, alias="QIMEI")
     qimei36: str | None = Field(default=None, alias="QIMEI36")
+    traceid: str | None = Field(default=None)
     # [App] 硬件标识
     open_udid: str | None = Field(default=None, alias="OpenUDID")
     open_udid2: str | None = Field(default=None, alias="OpenUDID2")
@@ -116,6 +117,10 @@ class Credential(BaseModel):
 
         current_time = int(time.time())
         return current_time >= self.musickey_create_time + self.key_expires_in
+
+    def is_valid(self) -> bool:
+        """检查凭据是否包含可用登录态 (musicid 与 musickey 均有效)."""
+        return self.musicid > 0 and bool(self.musickey)
 
 
 class RequestItem(TypedDict):

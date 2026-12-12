@@ -2,8 +2,6 @@
 
 from urllib.parse import urlparse
 
-import pytest
-
 from qqmusic_api import Client
 from qqmusic_api.modules.singer import AreaType, GenreType, IndexType, SexType, TabType
 
@@ -51,28 +49,17 @@ async def test_get_singer_list_index_with_params(client: Client) -> None:
 async def test_get_info(client: Client) -> None:
     """测试获取歌手主页基本信息模型."""
     result = await client.singer.get_info(mid="0025NhlN2yWrP4")
+    assert result.status == 0
     assert result.singer.mid == "0025NhlN2yWrP4"
+    assert result.singer.name == "周杰伦"
     assert result.base_info.name
-
-
-@pytest.mark.parametrize(
-    ("mid", "name", "display_type"),
-    [("000qrPik2w6lDr", "Taylor Swift", 2), ("0025NhlN2yWrP4", "周杰伦", 0)],
-)
-async def test_get_name_special_display(client: Client, mid: str, name: str, display_type: int) -> None:
-    """测试真实歌手名称图片与无特殊展示的返回结果."""
-    result = await client.singer.get_name_special_display(mid)
-
-    assert result.name == name
-    assert result.display_type == display_type
-    assert isinstance(result.signature_name_overlap_ratio, float)
-    if display_type == 2:
-        url = urlparse(result.pic_file)
-        assert url.scheme == "https"
-        assert url.netloc
-        assert url.path.endswith(".png")
-    else:
-        assert result.pic_file == ""
+    if special := result.singer.name_special_display:
+        assert special.display_type in (0, 1, 2)
+        assert isinstance(special.signature_name_overlap_ratio, float)
+        if special.pic_file:
+            url = urlparse(special.pic_file)
+            assert url.scheme in ("http", "https")
+            assert url.netloc
 
 
 async def test_get_tab_detail_wiki(client: Client) -> None:
@@ -95,8 +82,20 @@ async def test_get_tab_detail_song(client: Client) -> None:
         page=1,
         num=10,
     )
-    assert result.song_tab is not None
-    assert result.song_tab
+    assert result.song_tab.songs
+
+
+async def test_get_tab_detail_song_with_order(client: Client) -> None:
+    """测试使用排序参数获取歌手歌曲 Tab 模型."""
+    result = await client.singer.get_tab_detail(
+        mid="0025NhlN2yWrP4",
+        tab_type=TabType.SONG,
+        page=1,
+        num=5,
+        order=1,
+    )
+    assert result.song_tab.songs
+    assert result.order == 1
 
 
 async def test_get_tab_detail_album(client: Client) -> None:
@@ -107,8 +106,21 @@ async def test_get_tab_detail_album(client: Client) -> None:
         page=1,
         num=10,
     )
-    assert result.album_tab is not None
-    assert result.album_tab
+    assert result.album_tab.albums
+    assert result.album_tab.type_list.default_id == 0
+
+
+async def test_get_tab_detail_album_with_filter(client: Client) -> None:
+    """测试携带分类筛选参数获取歌手专辑 Tab, 服务端返回筛选列表."""
+    result = await client.singer.get_tab_detail(
+        mid="000GGDys0yA0Nk",
+        tab_type=TabType.ALBUM,
+        page=1,
+        num=5,
+        extension={"IsNeedFilterType": 1, "FilterType": 2},
+    )
+    assert result.album_tab.type_list.items
+    assert {item.id for item in result.album_tab.type_list.items} == {0, 1, 2, 3, 4}
 
 
 async def test_get_tab_detail_video(client: Client) -> None:
@@ -119,8 +131,19 @@ async def test_get_tab_detail_video(client: Client) -> None:
         page=1,
         num=10,
     )
-    assert result.video_tab is not None
-    assert result.video_tab
+    assert result.video_tab.videos
+
+
+async def test_get_tab_detail_video_with_tag(client: Client) -> None:
+    """测试携带标签参数获取歌手视频 Tab, 服务端返回标签列表."""
+    result = await client.singer.get_tab_detail(
+        mid="000GGDys0yA0Nk",
+        tab_type=TabType.VIDEO,
+        page=1,
+        num=5,
+        extension={"TagID": 0, "IsNeedTagList": 1},
+    )
+    assert result.video_tab.tag_list
 
 
 async def test_get_desc(client: Client) -> None:
@@ -162,6 +185,7 @@ async def test_get_songs_list_with_params(client: Client) -> None:
         mid="0025NhlN2yWrP4",
         num=10,
         page=2,
+        order=1,
     )
     assert result.song_list
     assert len(result.song_list) <= result.total_num
@@ -180,6 +204,7 @@ async def test_get_album_list_with_params(client: Client) -> None:
         mid="0025NhlN2yWrP4",
         num=10,
         page=2,
+        order=1,
     )
     assert result.album_list
 
