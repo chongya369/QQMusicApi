@@ -187,6 +187,3 @@ pyrightconfig.json
 .sisyphus/
 
 .worktrees/
-
-# 本地打包环境
-.venv-pack/

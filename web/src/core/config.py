@@ -9,15 +9,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict, TomlConfigSettin
 
 from qqmusic_api import Credential
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+# PyInstaller 打包后, 配置与可执行程序同目录
 _FROZEN = bool(getattr(sys, "frozen", False))
-
 if _FROZEN:
-    # PyInstaller 打包后,配置文件与 exe 同目录
     PROJECT_ROOT = Path(sys.executable).resolve().parent
-else:
-    PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-
-# 配置文件目录: 开发时位于 PROJECT_ROOT/web/, 打包后位于 exe 同目录
 CONFIG_DIR = PROJECT_ROOT if _FROZEN else PROJECT_ROOT / "web"
 
 
